@@ -303,7 +303,7 @@ function navigate(hash) {
 // ============================================================
 function renderHome() {
   setContent(`<div>
-    <h1 class="home-title">Jimidy's Faction Tools</h1>
+    <h1 class="home-title">TORN Faction Tools</h1>
     <p class="home-subtitle">Select a tool from the cards below or the menu on the left to get started.</p>
     <div class="tool-card-sections">
       <section class="tool-card-category">
