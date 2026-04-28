@@ -2011,17 +2011,38 @@ async function loadUserInfo() {
   } catch(_) {}
 }
 
+function saveApiKey(val) {
+  S.apiKey = val.trim();
+  localStorage.setItem('tornApiKey', S.apiKey);
+  const msg = document.getElementById('apiKeySavedMsg');
+  if (msg) {
+    msg.style.display = 'block';
+    setTimeout(() => { msg.style.display = 'none'; }, 3000);
+  }
+  if (S.apiKey.length >= 16) loadUserInfo();
+}
+
 function init() {
-  // API key
+  // API key — restore saved value
   const keyInput = document.getElementById('globalApiKey');
   if (keyInput) {
     keyInput.value = S.apiKey;
-    keyInput.addEventListener('input', e => {
-      S.apiKey = e.target.value.trim();
-      localStorage.setItem('tornApiKey', S.apiKey);
-      if (S.apiKey.length === 16) loadUserInfo();
-    });
+    if (S.apiKey) {
+      const msg = document.getElementById('apiKeySavedMsg');
+      if (msg) msg.style.display = 'block';
+    }
   }
+
+  // Save button
+  on('saveApiKey', 'click', () => {
+    const val = document.getElementById('globalApiKey')?.value || '';
+    saveApiKey(val);
+  });
+
+  // Also save on Enter key inside the input
+  keyInput?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') saveApiKey(keyInput.value);
+  });
 
   // Nav links
   document.querySelectorAll('.nav-link').forEach(a => {

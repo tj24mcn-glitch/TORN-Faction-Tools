@@ -36,8 +36,12 @@
               </span>
             </span>
           </div>
-          <input type="text" id="globalApiKey" placeholder="16-character key"
-                 maxlength="16" autocomplete="off" spellcheck="false">
+          <div style="display:flex;gap:6px;align-items:center">
+            <input type="text" id="globalApiKey" placeholder="Paste key here"
+                   maxlength="20" autocomplete="off" spellcheck="false" style="flex:1;min-width:0">
+            <button id="saveApiKey" class="btn btn-primary btn-sm" title="Save API key">Save</button>
+          </div>
+          <div id="apiKeySavedMsg" style="display:none;font-size:0.75rem;color:#4caf50;margin-top:5px">✓ Key saved</div>
         </li>
 
         <li><a href="#home" class="nav-link">Home</a></li>
