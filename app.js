@@ -84,6 +84,66 @@ async function api(path, params = {}) {
   return data;
 }
 
+// ============================================================
+// TORN API v2 FETCH
+// ============================================================
+async function apiV2(path, params = {}) {
+  if (!S.apiKey) throw new Error('No API key set — please enter your Torn API key in the sidebar.');
+  await rateWait();
+  const url = new URL(`${TORN_API}/v2${path}`);
+  url.searchParams.set('key', S.apiKey);
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
+  }
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+  const data = await res.json();
+  if (data.error) throw new Error(`Torn API (${data.error.code}): ${data.error.error}`);
+  return data;
+}
+
+// Normalise a v2 attack object to the flat structure our code expects
+function normAttack(atk) {
+  if (!atk) return atk;
+  if ('attacker_id' in atk) return atk; // already v1 shape
+  const capFirst = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+  return {
+    timestamp_started: atk.started  || 0,
+    timestamp_ended:   atk.ended    || atk.started || 0,
+    attacker_id:       atk.attacker?.id,
+    attacker_name:     atk.attacker?.name,
+    attacker_faction:  atk.attacker?.faction?.id,
+    defender_id:       atk.defender?.id,
+    defender_name:     atk.defender?.name,
+    defender_faction:  atk.defender?.faction?.id,
+    result:            capFirst(atk.result || ''),
+    respect:           atk.respect_gain ?? atk.respect ?? 0,
+    respect_gain:      atk.respect_gain ?? atk.respect ?? 0,
+    modifiers:         atk.modifiers || {},
+  };
+}
+
+// Normalise v2 rankedwars (array or object) to a war-ID-keyed object
+function normWars(data) {
+  const raw = data.rankedwars || {};
+  const list = Array.isArray(raw) ? raw : Object.values(raw);
+  const out  = {};
+  for (const w of list) {
+    // v2 flat shape vs v1 nested shape
+    const id  = w.id || w.war?.id || Object.keys(out).length;
+    out[id] = {
+      war: {
+        id:     w.id     || w.war?.id,
+        start:  w.start  || w.war?.start,
+        end:    w.end    || w.war?.end,
+        winner: w.winner || w.war?.winner,
+      },
+      factions: w.factions || {},
+    };
+  }
+  return out;
+}
+
 async function ffApi(factionId) {
   if (!S.apiKey) throw new Error('No API key set.');
   await rateWait();
@@ -95,34 +155,33 @@ async function ffApi(factionId) {
   return data;
 }
 
-// Paginated faction attacks fetch
+// Paginated faction attacks fetch (v2 API)
 async function fetchAttacks(from, to, onProgress) {
-  let all = {};
-  let fetched = 0;
-  const params = { selections: 'attacks' };
+  const all    = {};
+  const params = { limit: 1000 };
   if (from) params.from = from;
   if (to)   params.to   = to;
-  const data = await api('/faction/', params);
-  const batch = data.attacks || {};
-  Object.assign(all, batch);
-  fetched = Object.keys(all).length;
-  if (onProgress) onProgress(fetched, fetched < 1000 ? 100 : 60);
-  // If exactly 1000 returned, there might be more — paginate backwards
-  let iterations = 0;
-  while (Object.keys(batch).length >= 1000 && iterations < 10) {
-    const oldestTs = Math.min(...Object.values(all).map(a => a.timestamp_ended || a.timestamp_started || 0));
-    if (!oldestTs || oldestTs <= (from || 0)) break;
-    const p2 = { selections: 'attacks', to: oldestTs - 1 };
-    if (from) p2.from = from;
-    const d2 = await api('/faction/', p2);
-    const b2 = d2.attacks || {};
-    if (!Object.keys(b2).length) break;
-    Object.assign(all, b2);
-    fetched = Object.keys(all).length;
-    if (onProgress) onProgress(fetched, 90);
-    iterations++;
+
+  const data  = await apiV2('/faction/attacks', params);
+  const batch = Array.isArray(data.attacks) ? data.attacks : Object.values(data.attacks || {});
+  batch.forEach(atk => { all[String(atk.id || atk.code)] = normAttack(atk); });
+  if (onProgress) onProgress(Object.keys(all).length, 70);
+
+  // Follow pagination links if present
+  let nextLink = data._metadata?.links?.next || null;
+  let page = 0;
+  while (nextLink && page < 15) {
+    await rateWait();
+    const r    = await fetch(`${nextLink}&key=${encodeURIComponent(S.apiKey)}`);
+    const more = await r.json();
+    if (more.error || !more.attacks?.length) break;
+    more.attacks.forEach(atk => { all[String(atk.id || atk.code)] = normAttack(atk); });
+    nextLink = more._metadata?.links?.next || null;
+    page++;
+    if (onProgress) onProgress(Object.keys(all).length, 70 + page * 3);
   }
-  if (onProgress) onProgress(fetched, 100);
+
+  if (onProgress) onProgress(Object.keys(all).length, 100);
   return all;
 }
 
@@ -431,8 +490,9 @@ async function fetchMemberPerformance() {
     updateProgress(80, 'Fetching armory news…');
     let armoryNews = {};
     try {
-      const anData = await api('/faction/', { selections: 'armorynews' });
-      armoryNews = anData.armorynews || {};
+      const anData = await apiV2('/faction/armorynews');
+      const rawNews = anData.armorynews || anData.news || {};
+      armoryNews = Array.isArray(rawNews) ? Object.fromEntries(rawNews.map((e,i) => [i, e])) : rawNews;
     } catch(_) {}
 
     updateProgress(95, 'Calculating…');
@@ -577,8 +637,9 @@ async function fetchConsumption() {
     const members = fData.members || {};
 
     updateProgress(50, 'Loading armory activity…');
-    const anData  = await api('/faction/', { selections: 'armorynews' });
-    const news    = anData.armorynews || {};
+    const anData  = await apiV2('/faction/armorynews');
+    const rawNews2 = anData.armorynews || anData.news || {};
+    const news    = Array.isArray(rawNews2) ? Object.fromEntries(rawNews2.map((e,i) => [i, e])) : rawNews2;
 
     updateProgress(90, 'Calculating…');
 
@@ -908,8 +969,8 @@ async function loadWarsList() {
   if (!S.apiKey) return;
   document.getElementById('warSelectResult').innerHTML = spinner('Loading wars…');
   try {
-    const d    = await api('/faction/', { selections: 'rankedwars' });
-    const wars = d.rankedwars || {};
+    const d    = await apiV2('/faction/rankedwars');
+    const wars = normWars(d);
 
     if (!Object.keys(wars).length) {
       document.getElementById('warSelectResult').innerHTML = alertHtml('info', 'No ranked wars found for your faction.');
@@ -1467,8 +1528,8 @@ async function loadDashboard() {
 
     // If no enemy ID, try to find from current war
     if (!enemyId) {
-      const wd = await api('/faction/', { selections: 'rankedwars' });
-      const wars = wd.rankedwars || {};
+      const wd = await apiV2('/faction/rankedwars');
+      const wars = normWars(wd);
       const activeWar = Object.values(wars).find(w => !w.war?.end);
       if (activeWar) {
         const fIds = Object.keys(activeWar.factions || {});
@@ -1599,8 +1660,8 @@ function renderFactionBattleStats() {
   on('fbsCurrentWar', 'click', async () => {
     if (!S.apiKey) return;
     try {
-      const d    = await api('/faction/', { selections: 'rankedwars' });
-      const wars = d.rankedwars || {};
+      const d    = await apiV2('/faction/rankedwars');
+      const wars = normWars(d);
       const live = Object.values(wars).find(w => !w.war?.end);
       if (live) {
         const fIds = Object.keys(live.factions||{});
@@ -1725,8 +1786,8 @@ async function fetchWarChainReport() {
     if (!S.factionId && !factionIdInput) { S.factionId = fData.ID; S.factionName = fData.name; }
 
     updateProgress(20, 'Loading ranked wars…');
-    const wData = await api(fPath, { selections: 'rankedwars' });
-    const wars  = Object.values(wData.rankedwars || {})
+    const wData = await apiV2('/faction/rankedwars');
+    const wars  = Object.values(normWars(wData))
       .filter(w => w.war?.end)
       .sort((a,b) => b.war.end - a.war.end)
       .slice(0, warCount);
@@ -1875,8 +1936,8 @@ async function fetchRecruitment() {
 
   try {
     updateProgress(10, 'Loading your faction wars…');
-    const wData = await api('/faction/', { selections: 'rankedwars' });
-    const wars  = Object.values(wData.rankedwars || {})
+    const wData = await apiV2('/faction/rankedwars');
+    const wars  = Object.values(normWars(wData))
       .filter(w => w.war?.end)
       .sort((a,b) => b.war.end - a.war.end)
       .slice(0, warCount);
